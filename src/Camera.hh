@@ -49,6 +49,9 @@ public:
     // looks at a point from a given distance, turned yaw radians around it and pitch radians above the horizon
     void set_view(const ::DirectX::XMFLOAT3& target, float distance, float yaw, float pitch);
 
+    // slides the point the camera looks at toward a spot on the ground plane by the given fraction (0 to 1), so the camera trails a moving object smoothly
+    void follow(const ::DirectX::XMFLOAT3& point, float fraction);
+
     // builds view * projection for the current camera, ready to upload to the constant buffer
     // takes camera position and builds the matrices ready to render hte scene
     ::DirectX::XMFLOAT4X4 viewProjection(float aspect) const;

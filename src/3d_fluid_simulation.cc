@@ -10,10 +10,15 @@
 #include "Benchmark.hh"
 #include "GpuSimulation.hh"
 #include "Scenario.hh"
+#include "Boat.hh"
+#include "Mesh.hh"
+#include "Texture.hh"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <exception>
+#include <memory>
 #include <print>
 #include <string_view>
 #include <utility>
@@ -45,7 +50,10 @@ try
     // "--particles N" fills a tank with a cube of about N particles (n x n x n), dropped from a little above the floor; with no argument the small default block is used
     int requested_particles { 0 };
     bool hide_gui { false };         // "--no-gui": don't draw the controls panel (for clean screenshots)
-    bool beach_mode { false };       // "--beach": a long tank with a sloping sandy beach and a wave-maker paddle
+    bool beach_mode { false };       // "--beach": a wide tank with a short sloping sandy beach, a wave-maker paddle and a boat
+    bool no_boat { false };          // "--no-boat": the beach without the boat
+    bool autodrive { false };        // "--autodrive": hold full throttle and a little right steer (to test the propeller without a keyboard)
+    bool log_boat { false };         // "--log-boat": print the boat's height, tilt and speed every half second (to check it floats)
     bool spacing_given { false };    // whether "--spacing" was passed (the beach picks a finer default)
     float particle_spacing { 0.1f }; // how far apart the particles start, in meters; smaller = smaller particles = finer water (needs more particles to fill the same volume)
 
@@ -86,6 +94,27 @@ try
 
         }
 
+        if (std::string_view { argv[i] } == "--no-boat")
+        {
+
+            no_boat = true;
+
+        }
+
+        if (std::string_view { argv[i] } == "--autodrive")
+        {
+
+            autodrive = true;
+
+        }
+
+        if (std::string_view { argv[i] } == "--log-boat")
+        {
+
+            log_boat = true;
+
+        }
+
     }
 
     // "--profile N" drops N particles and prints how long each GPU pass takes over time, then exits
@@ -107,6 +136,7 @@ try
     ::DirectX::XMFLOAT3 bounds_max { 0.6f, 0.6f, 0.6f };
 
     Scenario beach_scenario {};
+    std::unique_ptr<Boat> boat {}; // floats in the beach tank (its density is about a third of water's, which in this solver sinks it to about half its height)
 
     if (beach_mode)
     {
@@ -114,15 +144,23 @@ try
         if (!spacing_given)
         {
 
-            particle_spacing = 0.04f;
+            particle_spacing = 0.09f;
 
         }
 
-        beach_scenario = make_beach_scenario(particle_spacing);
+        if (!no_boat)
+        {
+
+            boat = std::make_unique<Boat>(::DirectX::XMFLOAT3 { 6.0f, beach_water_depth, 0.0f }, 0.35f);
+
+        }
+
+        beach_scenario = make_beach_scenario(particle_spacing, boat.get());
         points = std::move(beach_scenario.points);
         bounds_min = beach_scenario.bounds_min;
         bounds_max = beach_scenario.bounds_max;
-        std::println("{} particles on a {:.0f} m beach tank", points.size(), bounds_max.x - bounds_min.x);
+        std::println("{} particles in a {:.0f} x {:.0f} m beach tank", points.size(), bounds_max.x - bounds_min.x, bounds_max.z - bounds_min.z);
+        std::fflush(stdout);
 
     }
     else if (requested_particles > 0)
@@ -178,13 +216,6 @@ try
     RenderShader show_depth_shader { graphics, L"shaders/show_depth.hlsl" };
     Gui::ViewOptions view {};
 
-    if (beach_mode)
-    {
-
-        view.paddle_stroke = 0.8f;
-
-    }
-
     // the blur: two more depth textures (the first pass writes into the second, the second pass writes the smoothed result into the third), and its settings
     RenderTarget blur_target { graphics, window.width(), window.height(), DXGI_FORMAT_R32_FLOAT };
     RenderTarget smooth_target { graphics, window.width(), window.height(), DXGI_FORMAT_R32_FLOAT };
@@ -231,6 +262,20 @@ try
     RenderShader background_shader { graphics, L"shaders/background.hlsl" };
     RenderShader water_shader { graphics, L"shaders/water.hlsl" };
     RenderShader spray_shader { graphics, L"shaders/spray.hlsl" };
+
+    // the ship: a textured model (Kenney's Pirate Kit, CC0) drawn into the background texture so the water can bend and tint the part of it that is underwater (the layout matches Boat::DrawData)
+    RenderShader boat_shader { graphics, L"shaders/ship.hlsl" };
+    ConstantBuffer boat_draw_buffer { graphics, sizeof(Boat::DrawData) };
+    std::unique_ptr<Mesh> ship_mesh {};
+    std::unique_ptr<Texture> ship_texture {};
+
+    if (boat != nullptr)
+    {
+
+        ship_mesh = std::make_unique<Mesh>(graphics, "assets/ship/ship-pirate-large.obj");
+        ship_texture = std::make_unique<Texture>(graphics, "assets/ship/colormap.png");
+
+    }
 
     struct WaterParams
     {
@@ -311,7 +356,7 @@ try
     if (beach_mode)
     {
 
-        camera.set_view({ 5.0f, 0.3f, 0.0f }, 12.0f, 1.0f, 0.35f);
+        camera.set_view({ 6.0f, 0.6f, 0.0f }, 9.0f, 0.9f, 0.4f);
 
     }
     ConstantBuffer camera_buffer { graphics, sizeof(Camera::ShaderData) };
@@ -342,9 +387,10 @@ try
     constexpr int max_steps_per_frame { 16 }; // if the physics falls behind, run slower than real time instead of spiraling
     double accumulator { 0.0 };
     bool r_was_down { false };
+    int boat_log_frame { 0 }; // counts frames for --log-boat
 
     // the beach as the background shader needs it (all zeros when there is no beach)
-    const float beach_water_level { 0.6f };
+    const float beach_water_level { beach_water_depth };
     const std::array<float, 4> beach_params { beach_mode ? std::array<float, 4> { beach_scenario.beach_start, std::tan(beach_scenario.beach_angle), bounds_max.x, beach_water_level } : std::array<float, 4> { 0.0f, 0.0f, 0.0f, 0.0f } };
 
     // keep running until closed (on escape key), keep redrawing and handle input
@@ -363,8 +409,15 @@ try
         accumulator += std::min(now - previous_time, 0.05);
         previous_time = now;
 
-        simulation.set_wavemaker(view.paddle_stroke, view.paddle_period);
+        simulation.set_paddle_input((window.key(GLFW_KEY_RIGHT) ? 1.0f : 0.0f) - (window.key(GLFW_KEY_LEFT) ? 1.0f : 0.0f));
         int steps_this_frame { 0 };
+
+        if (boat != nullptr)
+        {
+
+            simulation.set_boat(*boat);
+
+        }
 
         while (accumulator >= step_time && steps_this_frame < max_steps_per_frame)
         {
@@ -372,6 +425,26 @@ try
             simulation.step(graphics, static_cast<float>(step_time));
             accumulator -= step_time;
             ++steps_this_frame;
+
+        }
+
+        // move the boat by the push the water gave it over those steps, plus the arrow keys (up/down = throttle, left/right = steer); the water only pushes, so keep it off the sand and inside the tank
+        if (boat != nullptr && steps_this_frame > 0)
+        {
+
+            const float throttle { (window.key(GLFW_KEY_W) ? 1.0f : 0.0f) - (window.key(GLFW_KEY_S) ? 1.0f : 0.0f) };
+            const float steer { (window.key(GLFW_KEY_D) ? 1.0f : 0.0f) - (window.key(GLFW_KEY_A) ? 1.0f : 0.0f) };
+            boat->update(static_cast<float>(steps_this_frame * step_time), simulation.take_boat_impulse(graphics), autodrive ? 1.0f : throttle, autodrive ? 0.0f : steer, simulation.settings().gravity);
+            boat->collide(bounds_min, bounds_max, beach_scenario.beach_start, std::tan(beach_scenario.beach_angle));
+            camera.follow(boat->position(), 0.03f);
+
+            if (log_boat && ++boat_log_frame % 30 == 0)
+            {
+
+                std::println("boat y {:.3f}  pitch {:+.3f}  speed {:.2f}  x {:.2f} z {:.2f}", boat->position().y, boat->pitch(), std::sqrt(boat->velocity().x * boat->velocity().x + boat->velocity().y * boat->velocity().y + boat->velocity().z * boat->velocity().z), boat->position().x, boat->position().z);
+                std::fflush(stdout);
+
+            }
 
         }
 
@@ -408,10 +481,17 @@ try
         // restart the simulation when Reset is clicked or R is pressed (once per press)
         const bool r_is_down { window.key(GLFW_KEY_R) };
 
-        if (gui.drawControls(simulation.settings(), view) || (r_is_down && !r_was_down))
+        if (gui.drawControls(simulation.settings(), view, beach_mode) || (r_is_down && !r_was_down))
         {
 
             simulation.reset(graphics);
+
+            if (boat != nullptr)
+            {
+
+                boat->reset();
+
+            }
 
         }
 
@@ -430,6 +510,8 @@ try
         graphics.context()->VSSetShaderResources(0u, 1u, &srv);
         graphics.context()->VSSetShaderResources(1u, 1u, &density_srv);
         graphics.context()->VSSetShaderResources(2u, 1u, &velocity_srv);
+        ::ID3D11ShaderResourceView* foam_srv { simulation.foam_buffer().shader_resource_view() };
+        graphics.context()->VSSetShaderResources(4u, 1u, &foam_srv);
         graphics.context()->IASetInputLayout(nullptr);
         graphics.context()->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 
@@ -531,6 +613,34 @@ try
             background_shader.use(graphics);
             graphics.context()->Draw(3u, 0u);
 
+            // the boat goes on top of the background, hidden by the sand where it should be; it also reads where the water's surface is, to tell parts under the water from parts in front of it
+            if (boat != nullptr)
+            {
+
+                graphics.set_render_target(background_target.render_target_view(), true);
+                graphics.clear_depth();
+                ::ID3D11ShaderResourceView* water_depth_view { depth_target.shader_resource_view() };
+                graphics.context()->PSSetShaderResources(0u, 1u, &water_depth_view);
+                boat_shader.use(graphics);
+
+                const Boat::DrawData draw { boat->draw_data() };
+                boat_draw_buffer.write(graphics, &draw);
+                boat_draw_buffer.bind_vertex(graphics, 1u);
+                boat_draw_buffer.bind_pixel(graphics, 1u);
+                ::ID3D11ShaderResourceView* mesh_view { ship_mesh->vertices().shader_resource_view() };
+                graphics.context()->VSSetShaderResources(3u, 1u, &mesh_view);
+                ship_texture->bind_pixel(graphics, 2u);
+                graphics.context()->Draw(static_cast<::UINT>(ship_mesh->vertex_count()), 0u);
+
+                ::ID3D11ShaderResourceView* no_mesh { nullptr };
+                graphics.context()->VSSetShaderResources(3u, 1u, &no_mesh);
+                graphics.context()->PSSetShaderResources(2u, 1u, &no_mesh);
+
+                ::ID3D11ShaderResourceView* no_water_depth { nullptr };
+                graphics.context()->PSSetShaderResources(0u, 1u, &no_water_depth);
+
+            }
+
             // the water: combine the normals, the thickness and the background into the final picture in the window
             ::ID3D11ShaderResourceView* water_inputs[3] { normal_target.shader_resource_view(), thickness_target.shader_resource_view(), background_target.shader_resource_view() };
             graphics.bind_back_buffer(false);
@@ -564,7 +674,7 @@ try
         if (beach_mode)
         {
 
-            const ::DirectX::XMFLOAT4 paddle_corners[2] { { simulation.paddle_x() - 0.06f, 0.0f, simulation.boundsMin().z, 0.0f }, { simulation.paddle_x(), 1.0f, simulation.boundsMax().z, 0.0f } };
+            const ::DirectX::XMFLOAT4 paddle_corners[2] { { simulation.paddle_x() - 0.06f, 0.0f, simulation.boundsMin().z, 0.0f }, { simulation.paddle_x(), beach_water_level + 0.4f, simulation.boundsMax().z, 0.0f } };
             box_buffer.write(graphics, paddle_corners);
 
         }

@@ -1,5 +1,7 @@
 #include "Scenario.hh"
 
+#include "Boat.hh"
+
 #include <algorithm>
 #include <cmath>
 
@@ -34,15 +36,15 @@ Scenario make_scenario(int n, float lift, float spacing)
 
 }
 
-Scenario make_beach_scenario(float spacing)
+Scenario make_beach_scenario(float spacing, const Boat* boat)
 {
 
-    // the tank: 10 m long (x), 3 m wide (z), with the beach starting halfway and rising at about 8 degrees; the water is 0.6 m deep
-    constexpr float length { 10.0f };
-    constexpr float width { 3.0f };
-    constexpr float height { 2.0f };
-    constexpr float water_depth { 0.6f };
-    const float beach_start { 0.5f * length };
+    // the tank: 20 m long (x) and 12 m wide (z), with a metre of open water for the first 12 m and then a beach rising at about 8 degrees until it climbs out of the water
+    constexpr float length { 20.0f };
+    constexpr float width { 12.0f };
+    constexpr float height { 2.5f };
+    constexpr float water_depth { beach_water_depth };
+    const float beach_start { 12.0f };
     const float beach_angle { 0.14f };
 
     Scenario scenario {};
@@ -65,6 +67,14 @@ Scenario make_beach_scenario(float spacing)
 
             for (float z { -0.5f * width + 0.5f * spacing }; z < 0.5f * width; z += spacing)
             {
+
+                // the boat's hull takes the place of the water it displaces
+                if (boat != nullptr && boat->contains({ x, y, z }, 0.5f * spacing))
+                {
+
+                    continue;
+
+                }
 
                 scenario.points.emplace_back(x, y, z, 1.0f);
 

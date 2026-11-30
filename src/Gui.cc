@@ -54,7 +54,7 @@ void Gui::drawFps()
 
 }
 
-bool Gui::drawControls(Simulation::Settings& settings, ViewOptions& view)
+bool Gui::drawControls(Simulation::Settings& settings, ViewOptions& view, bool beach)
 {
 
     bool reset_clicked { false };
@@ -63,36 +63,22 @@ bool Gui::drawControls(Simulation::Settings& settings, ViewOptions& view)
     if (::ImGui::Begin("Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
     {
 
-        // sliders for the physics settings (log scale so small values are easy to hit)
+        // the keys
+        if (beach)
+        {
+
+            ::ImGui::Text("W / S     ship forward / reverse");
+            ::ImGui::Text("A / D     steer left / right");
+            ::ImGui::Text("Left / Right arrow   pull back / push the wave paddle");
+            ::ImGui::Text("Mouse drag = orbit, scroll = zoom");
+            ::ImGui::Separator();
+
+        }
+
+        // the few settings worth changing while it runs
         ::ImGui::SliderFloat("Viscosity", &settings.viscosity, 0.0f, 100.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-        ::ImGui::SliderFloat("Stiffness", &settings.stiffness, 0.0f, 500.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-        ::ImGui::SliderFloat("Damping", &settings.damping, 0.0f, 1.0f, "%.2f");
-        ::ImGui::SliderFloat("Gravity", &settings.gravity, -20.0f, 0.0f, "%.1f");
-
-        // the water look
-        ::ImGui::Checkbox("Water surface (off = spheres)", &view.surface);
+        ::ImGui::SliderFloat("Foam", &view.foam_amount, 0.0f, 1.5f, "%.2f");
         ::ImGui::SliderFloat("Refraction", &view.refraction_strength, 0.0f, 120.0f, "%.0f");
-        ::ImGui::SliderFloat("Absorption", &view.absorption_strength, 0.0f, 4.0f, "%.2f");
-
-        // the depth texture and how it is smoothed
-        ::ImGui::Checkbox("Show depth texture", &view.show_depth);
-        ::ImGui::Checkbox("Show normals", &view.show_normals);
-        ::ImGui::Checkbox("Blur depth", &view.blur_enabled);
-        ::ImGui::SliderFloat("Blur size (particle radii)", &view.blur_radii, 0.5f, 8.0f, "%.1f");
-        ::ImGui::SliderFloat("Blur depth range (radii)", &view.blur_depth_radii, 0.1f, 4.0f, "%.2f");
-
-        // spray: how sparse a particle must be to leave the surface, how big its droplet is, and how thin water fades out
-        ::ImGui::SliderFloat("Spray threshold (density)", &view.spray_threshold, 0.0f, 0.6f, "%.2f");
-        ::ImGui::SliderFloat("Spray size (radii)", &view.spray_size, 0.1f, 1.5f, "%.2f");
-        ::ImGui::SliderFloat("Thin water fade (diameters)", &view.thickness_fade, 0.5f, 8.0f, "%.1f");
-
-        // foam: how fast water must move to foam, and how white it gets
-        ::ImGui::SliderFloat("Foam speed (m/s)", &view.foam_speed, 0.2f, 10.0f, "%.1f");
-        ::ImGui::SliderFloat("Foam amount", &view.foam_amount, 0.0f, 1.5f, "%.2f");
-
-        // the wave-maker paddle at the deep end
-        ::ImGui::SliderFloat("Paddle stroke (m)", &view.paddle_stroke, 0.0f, 2.0f, "%.2f");
-        ::ImGui::SliderFloat("Paddle period (s)", &view.paddle_period, 1.0f, 8.0f, "%.1f");
 
         if (::ImGui::Button("Reset (R)"))
         {

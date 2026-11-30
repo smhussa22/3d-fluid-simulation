@@ -52,6 +52,14 @@ void Camera::set_view(const ::DirectX::XMFLOAT3& target, float distance, float y
 
 }
 
+void Camera::follow(const ::DirectX::XMFLOAT3& point, float fraction)
+{
+
+    m_target.x += (point.x - m_target.x) * fraction;
+    m_target.z += (point.z - m_target.z) * fraction;
+
+}
+
 Camera::ShaderData Camera::shader_data(float aspect) const
 {
 
