@@ -46,10 +46,11 @@ float4 ps_main(float4 position : SV_Position) : SV_Target
 {
     const int2 pixel = int2(position.xy);
     const float4 surface = normal_texture.Load(int3(pixel, 0));
-    const float3 background = background_texture.Load(int3(pixel, 0)).rgb;
+    const float4 scene = background_texture.Load(int3(pixel, 0));
+    const float3 background = scene.rgb;
 
-    // no water here: just the scene
-    if (surface.w <= 0.0f)
+    // no water here, or the boat is in front of the water at this pixel (the boat shader writes alpha 0 there): just the scene
+    if (surface.w <= 0.0f || scene.a < 0.5f)
     {
         return float4(background, 1.0f);
     }
@@ -95,12 +96,34 @@ float4 ps_main(float4 position : SV_Position) : SV_Target
 
     // the sun's glint (Blinn-Phong highlight)
     const float3 halfway = normalize(light - incident);
-    const float specular = pow(saturate(dot(normal, halfway)), 160.0f) * 1.2f;
+    const float specular = pow(saturate(dot(normal, halfway)), 120.0f) * 0.5f;
 
-    float3 color = lerp(refracted, mirrored, fresnel) + specular;
+    float3 color = lerp(refracted, mirrored, fresnel);
+
+    // foam on the surface (the boat's wake, breaking waves): the more foamy water the line of sight passes through, the whiter the surface, lit a little by the sun
+    const float diameter = 2.0f * particle_radius;
+    // (averaged over the pixels around, so single particles blend into soft streaks instead of showing as separate white beads)
+    float foamy_water = 0.0f;
+
+    float weights = 0.0f;
+
+    for (int dy = -2; dy <= 2; ++dy)
+    {
+        for (int dx = -2; dx <= 2; ++dx)
+        {
+            const int2 neighbor = clamp(pixel + int2(dx, dy) * 5, int2(0, 0), int2(screen_size) - 1);
+            const float weight = exp(-0.25f * float(dx * dx + dy * dy));
+            foamy_water += weight * thickness_texture.Load(int3(neighbor, 0)).y;
+            weights += weight;
+        }
+    }
+
+    foamy_water /= weights;
+    const float cover = smoothstep(0.1f * diameter, 1.2f * diameter, foamy_water) * 0.85f * saturate(foam_amount);
+    color += specular * (1.0f - cover);
+    color = lerp(color, float3(0.92f, 0.96f, 0.98f) * (0.8f + 0.2f * saturate(dot(normal, light))), cover);
 
     // thin water (a sheet or a splash tip, about a particle or two across) is see-through; it turns white only where it is also fast (foam), so still edges stay clear
-    const float diameter = 2.0f * particle_radius;
     const float solid = smoothstep(0.5f * diameter, thickness_fade * diameter, thickness);
     color = lerp(background + (1.0f - solid) * foam * foam_amount, color, solid);
 

@@ -1,6 +1,7 @@
 StructuredBuffer<float4> positions : register(t0);
 StructuredBuffer<float> densities : register(t1); // same order as positions
 StructuredBuffer<float4> velocities : register(t2); // same order as positions (xyz = velocity in m/s)
+StructuredBuffer<float> foams : register(t4); // same order as positions: how foamy each particle is, 0 to 1 (t3 is taken by the ship model)
 
 #include "camera_common.hlsli"
 
@@ -24,6 +25,7 @@ struct VertexOutput
     float3 center : TEXCOORD1;  // the particle's center in the world
     float density_ratio : TEXCOORD2; // the particle's density as a fraction of the rest density (about 1 inside water, lower at the surface, near 0 for stray droplets)
     float speed : TEXCOORD3;    // how fast the particle is moving, in m/s
+    float foam : TEXCOORD4;     // how much foam this particle shows: its stored foam, but only near the surface (foam deep inside the water is hidden)
 };
 
 // the four corners of a quad, ordered so a triangle strip made of them faces the camera
@@ -53,6 +55,7 @@ VertexOutput vs_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
     output.center = center;
     output.density_ratio = density_ratio;
     output.speed = length(velocities[instance].xyz);
+    output.foam = foams[instance] * (1.0f - smoothstep(0.7f, 1.0f, density_ratio));
     return output;
 }
 
