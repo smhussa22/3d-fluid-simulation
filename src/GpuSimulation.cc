@@ -2,12 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <numbers>
 #include <utility>
 
 #include "check.hh"
 
-GpuSimulation::GpuSimulation(const Graphics& graphics, std::vector<::DirectX::XMFLOAT4> positions, const ::DirectX::XMFLOAT3& bounds_min, const ::DirectX::XMFLOAT3& bounds_max, float particle_spacing) : m_particle_count { positions.size() }, m_initial_positions { std::move(positions) }, m_bounds_min { bounds_min }, m_bounds_max { bounds_max }
+GpuSimulation::GpuSimulation(const Graphics& graphics, std::vector<::DirectX::XMFLOAT4> positions, const ::DirectX::XMFLOAT3& bounds_min, const ::DirectX::XMFLOAT3& bounds_max, float particle_spacing) : m_particle_count { positions.size() }, m_initial_positions { std::move(positions) }, m_bounds_min { bounds_min }, m_bounds_max { bounds_max }, m_paddle_position { bounds_min.x }
 {
 
     // everything that depends on how big the particles are
@@ -26,6 +27,8 @@ GpuSimulation::GpuSimulation(const Graphics& graphics, std::vector<::DirectX::XM
     m_velocities = std::make_unique<Buffer>(graphics, sizeof(::DirectX::XMFLOAT4), m_particle_count, nullptr);
     m_positions_sorted = std::make_unique<Buffer>(graphics, sizeof(::DirectX::XMFLOAT4), m_particle_count, nullptr);
     m_velocities_sorted = std::make_unique<Buffer>(graphics, sizeof(::DirectX::XMFLOAT4), m_particle_count, nullptr);
+    m_foams = std::make_unique<Buffer>(graphics, sizeof(float), m_particle_count, nullptr);
+    m_foams_sorted = std::make_unique<Buffer>(graphics, sizeof(float), m_particle_count, nullptr);
     m_densities = std::make_unique<Buffer>(graphics, sizeof(float), m_particle_count, nullptr);
     m_pressures = std::make_unique<Buffer>(graphics, sizeof(float), m_particle_count, nullptr);
     m_accelerations = std::make_unique<Buffer>(graphics, sizeof(::DirectX::XMFLOAT4), m_particle_count, nullptr);
@@ -36,6 +39,21 @@ GpuSimulation::GpuSimulation(const Graphics& graphics, std::vector<::DirectX::XM
     m_cell_counts = std::make_unique<Buffer>(graphics, sizeof(std::uint32_t), m_cell_count, nullptr);
     m_cell_start = std::make_unique<Buffer>(graphics, sizeof(std::uint32_t), m_cell_count + 1uz, nullptr);
     m_cell_fill = std::make_unique<Buffer>(graphics, sizeof(std::uint32_t), m_cell_count, nullptr);
+
+    // the push on the boat, added up by the integrate pass
+    m_boat_impulse = std::make_unique<Buffer>(graphics, sizeof(std::int32_t), 8uz, nullptr);
+
+    ::D3D11_BUFFER_DESC staging_desc {};
+    staging_desc.ByteWidth = 8u * sizeof(std::int32_t);
+    staging_desc.Usage = D3D11_USAGE_STAGING;
+    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+
+    for (auto& staging : m_impulse_staging)
+    {
+
+        check(graphics.device()->CreateBuffer(&staging_desc, nullptr, &staging), "CreateBuffer (impulse staging)");
+
+    }
 
     // the shared constants
     m_params = std::make_unique<ConstantBuffer>(graphics, sizeof(Params));
@@ -71,7 +89,12 @@ GpuSimulation::GpuSimulation(const Graphics& graphics, std::vector<::DirectX::XM
 void GpuSimulation::step(const Graphics& graphics, float delta_time)
 {
 
-    m_time += static_cast<double>(delta_time);
+    // the paddle moves at full speed while a key is held, and stops at the wall and at its furthest reach
+    constexpr float paddle_max_speed { 2.0f };
+    constexpr float paddle_reach { 2.5f };
+    const float wanted { m_paddle_position + m_paddle_input * paddle_max_speed * delta_time };
+    m_paddle_position = std::clamp(wanted, m_bounds_min.x, m_bounds_min.x + paddle_reach);
+    m_paddle_speed = m_paddle_position == wanted ? m_paddle_input * paddle_max_speed : 0.0f;
     _update_params(graphics, delta_time);
 
     // every pass reads the same shared constants, in slot b0
@@ -116,10 +139,11 @@ void GpuSimulation::step(const Graphics& graphics, float delta_time)
     finish_pass();
 
     // physically reorder the particles by cell (copy into the scratch buffers, then swap), so a cell's particles are next to each other in memory instead of scattered
-    _run_pass(graphics, *m_reorder_shader, { m_sorted_indices.get(), m_positions.get(), m_velocities.get() }, { m_positions_sorted.get(), m_velocities_sorted.get() }, particle_groups);
+    _run_pass(graphics, *m_reorder_shader, { m_sorted_indices.get(), m_positions.get(), m_velocities.get(), m_foams.get() }, { m_positions_sorted.get(), m_velocities_sorted.get(), m_foams_sorted.get() }, particle_groups);
     finish_pass();
     std::swap(m_positions, m_positions_sorted);
     std::swap(m_velocities, m_velocities_sorted);
+    std::swap(m_foams, m_foams_sorted);
 
     // how crowded each particle is, and the pressure that causes
     _run_pass(graphics, *m_density_shader, { m_positions.get(), m_cell_start.get() }, { m_densities.get() }, particle_groups);
@@ -132,7 +156,7 @@ void GpuSimulation::step(const Graphics& graphics, float delta_time)
     finish_pass();
 
     // apply those accelerations and gravity, move the particles, bounce them off the walls
-    _run_pass(graphics, *m_integrate_shader, { m_accelerations.get() }, { m_positions.get(), m_velocities.get() }, particle_groups);
+    _run_pass(graphics, *m_integrate_shader, { m_accelerations.get() }, { m_positions.get(), m_velocities.get(), m_boat_impulse.get(), m_foams.get() }, particle_groups);
     finish_pass();
 
     if (m_profiling)
@@ -150,7 +174,58 @@ void GpuSimulation::reset(const Graphics& graphics)
     const std::vector<::DirectX::XMFLOAT4> still(m_particle_count, ::DirectX::XMFLOAT4 { 0.0f, 0.0f, 0.0f, 0.0f });
     m_positions->write(graphics, m_initial_positions.data());
     m_velocities->write(graphics, still.data());
-    m_time = 0.0;
+    m_paddle_position = m_bounds_min.x;
+    m_paddle_speed = 0.0f;
+    m_foams->write(graphics, std::vector<float>(m_particle_count, 0.0f).data());
+
+    // forget any push on the boat left from before
+    const std::array<std::int32_t, 8> no_push {};
+    m_boat_impulse->write(graphics, no_push.data());
+    m_impulse_waiting = false;
+
+}
+
+void GpuSimulation::set_boat(const Boat& boat)
+{
+
+    m_boat = boat.shader_data();
+
+}
+
+std::array<float, 6> GpuSimulation::take_boat_impulse(const Graphics& graphics)
+{
+
+    // start copying the running total into one staging buffer and clear it, then read the other one, which was filled a call ago so the GPU is already done with it
+    graphics.context()->CopyResource(m_impulse_staging[static_cast<std::size_t>(m_impulse_next)].Get(), m_boat_impulse->buffer());
+    const std::array<std::int32_t, 8> no_push {};
+    m_boat_impulse->write(graphics, no_push.data());
+
+    // the integrate pass adds impulses as integers scaled by 4096 (see impulse_scale in integrate.hlsl)
+    std::array<std::int32_t, 8> raw {};
+
+    if (m_impulse_waiting)
+    {
+
+        ::D3D11_MAPPED_SUBRESOURCE mapped {};
+        check(graphics.context()->Map(m_impulse_staging[static_cast<std::size_t>(1 - m_impulse_next)].Get(), 0u, D3D11_MAP_READ, 0u, &mapped), "Map (impulse staging)");
+        std::memcpy(raw.data(), mapped.pData, sizeof(raw));
+        graphics.context()->Unmap(m_impulse_staging[static_cast<std::size_t>(1 - m_impulse_next)].Get(), 0u);
+
+    }
+
+    m_impulse_waiting = true;
+    m_impulse_next = 1 - m_impulse_next;
+
+    std::array<float, 6> impulse {};
+
+    for (std::size_t i { 0uz }; i < impulse.size(); ++i)
+    {
+
+        impulse[i] = static_cast<float>(raw[i]) / 4096.0f;
+
+    }
+
+    return impulse;
 
 }
 
@@ -166,16 +241,14 @@ void GpuSimulation::set_beach(float start_x, float angle)
 float GpuSimulation::paddle_x() const
 {
 
-    const double phase { 2.0 * std::numbers::pi * m_time / static_cast<double>(m_paddle_period) };
-    return m_bounds_min.x + m_paddle_stroke * 0.5f * static_cast<float>(1.0 - std::cos(phase));
+    return m_paddle_position;
 
 }
 
-void GpuSimulation::set_wavemaker(float stroke, float period)
+void GpuSimulation::set_paddle_input(float direction)
 {
 
-    m_paddle_stroke = stroke;
-    m_paddle_period = std::max(period, 0.1f);
+    m_paddle_input = std::clamp(direction, -1.0f, 1.0f);
 
 }
 
@@ -218,6 +291,13 @@ const Buffer& GpuSimulation::velocity_buffer() const
 {
 
     return *m_velocities;
+
+}
+
+const Buffer& GpuSimulation::foam_buffer() const
+{
+
+    return *m_foams;
 
 }
 
@@ -310,10 +390,6 @@ void GpuSimulation::_update_params(const Graphics& graphics, float delta_time)
     const float poly6_coefficient { static_cast<float>(315.0 / (64.0 * std::numbers::pi * std::pow(radius, 9.0))) };
     const float spiky_coefficient { static_cast<float>(45.0 / (std::numbers::pi * std::pow(radius, 6.0))) };
 
-    // the paddle slides out and back as a cosine, so it starts and ends at rest at the wall: position = stroke * (1 - cos) / 2, speed = its slope
-    const double phase { 2.0 * std::numbers::pi * m_time / static_cast<double>(m_paddle_period) };
-    const float paddle_speed { m_paddle_stroke * 0.5f * static_cast<float>(2.0 * std::numbers::pi / static_cast<double>(m_paddle_period) * std::sin(phase)) };
-
     const Params params
     {
         static_cast<std::uint32_t>(m_particle_count), delta_time, m_kernel_radius, m_particle_mass,
@@ -323,7 +399,8 @@ void GpuSimulation::_update_params(const Graphics& graphics, float delta_time)
         { m_bounds_min.x, m_bounds_min.y, m_bounds_min.z, 0.0f },
         { m_bounds_max.x, m_bounds_max.y, m_bounds_max.z, 0.0f },
         { m_beach_start, std::sin(m_beach_angle), std::cos(m_beach_angle), m_has_beach ? 1.0f : 0.0f },
-        { paddle_x(), paddle_speed, 0.0f, 0.0f }
+        { paddle_x(), m_paddle_speed, 0.0f, 0.0f },
+        m_boat
     };
 
     m_params->write(graphics, &params);

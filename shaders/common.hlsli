@@ -28,6 +28,14 @@ cbuffer Params : register(b0)
 
     float4 beach;            // x = where the sloped floor starts along x, y = sin(slope angle), z = cos(slope angle), w = 1 if there is a beach
     float4 paddle;           // x = where the wave-maker paddle's face is along x, y = how fast it is moving along x (zw unused)
+
+    float4 boat_center;      // xyz = the boat hull's centre, w = 1 if there is a boat
+    float4 boat_axis_x;      // xyz = the hull's forward axis in the world
+    float4 boat_axis_y;      // xyz = the hull's up axis
+    float4 boat_axis_z;      // xyz = the hull's sideways axis
+    float4 boat_half;        // xyz = hull half-length, half-height, half-width
+    float4 boat_velocity;    // xyz = the hull's linear velocity
+    float4 boat_spin;        // xyz = the hull's angular velocity
 };
 
 static const float PI = 3.14159265358979f;

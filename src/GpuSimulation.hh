@@ -1,6 +1,7 @@
 #ifndef GPU_SIMULATION_HH
 #define GPU_SIMULATION_HH
 
+#include "Boat.hh"
 #include "Buffer.hh"
 #include "ConstantBuffer.hh"
 #include "Graphics.hh"
@@ -49,11 +50,18 @@ public:
     // a sloped beach floor that rises from start_x at the given angle (radians) toward +x; with no call the floor is flat
     void set_beach(float start_x, float angle);
 
-    // the wave-maker paddle at the low-x wall: it slides `stroke` meters along +x and back every `period` seconds (stroke 0 keeps it at the wall)
-    void set_wavemaker(float stroke, float period);
+    // drives the wave-maker paddle at the low-x wall: +1 pushes it out along +x, -1 pulls it back, 0 holds it still (it stops at the wall and at its furthest reach)
+    void set_paddle_input(float direction);
 
     // where the paddle's face is along x right now
     float paddle_x() const;
+
+    // puts the boat's current pose and velocity into the solver, which collides water particles with its hull (call every frame before stepping)
+    void set_boat(const Boat& boat);
+
+    // returns the push the water gave the boat (xyz = linear impulse in kg m/s, then xyz = angular impulse about the hull's centre) and clears the running total.
+    // to keep the GPU from stalling, the numbers are one call old: this call starts the copy of the latest total and returns the one started on the call before
+    std::array<float, 6> take_boat_impulse(const Graphics& graphics);
 
     // the live-tunable settings, so a UI can read and change them
     Settings& settings();
@@ -66,6 +74,9 @@ public:
 
     // the GPU buffer of particle velocities (float4, w unused, same order as the positions); the renderer reads this to find how fast each particle moves (for foam)
     const Buffer& velocity_buffer() const;
+
+    // the GPU buffer of particle foam amounts (float, 0 to 1, same order as the positions); the renderer reads this to whiten the surface
+    const Buffer& foam_buffer() const;
 
     // how many particles there are
     std::size_t particle_count() const;
@@ -124,6 +135,8 @@ private:
         ::DirectX::XMFLOAT4 beach;      // x = where the sloped floor starts, y = sin(angle), z = cos(angle), w = 1 if there is a beach
         ::DirectX::XMFLOAT4 paddle;     // x = paddle face position along x, y = its speed along x (zw unused)
 
+        Boat::ShaderData boat;          // the boat's hull: seven float4 rows (center.w = 0 when there is no boat)
+
     };
 
     static_assert(sizeof(Params) % 16 == 0, "constant buffers must be a multiple of 16 bytes");
@@ -148,9 +161,14 @@ private:
     bool m_has_beach { false };     // whether the floor slopes
     float m_beach_start { 0.0f };   // x where the beach starts rising
     float m_beach_angle { 0.0f };   // slope of the beach, in radians
-    float m_paddle_stroke { 0.0f }; // how far the wave-maker paddle slides, in meters
-    float m_paddle_period { 4.0f }; // seconds for the paddle to slide out and back
-    double m_time { 0.0 };          // simulated seconds since the start (or last reset), which drives the paddle
+    float m_paddle_input { 0.0f };    // -1 to 1: which way the player is driving the wave-maker paddle
+    float m_paddle_position { 0.0f }; // where the paddle's face is along x
+    float m_paddle_speed { 0.0f };    // how fast it is moving along x right now, in m/s
+    Boat::ShaderData m_boat {};     // the boat's pose as last given by set_boat (all zeros = no boat)
+    std::array<::Microsoft::WRL::ComPtr<::ID3D11Buffer>, 2> m_impulse_staging {}; // two CPU-readable copies of the boat impulse, used in turns so reading one never waits for the GPU
+    int m_impulse_next { 0 };            // which staging copy the next frame writes into
+    bool m_impulse_waiting { false };    // whether the other staging copy holds a frame that can be read
+    std::unique_ptr<Buffer> m_boat_impulse {}; // eight ints the integrate pass adds the water's push on the boat into (6 used), as fixed-point numbers
 
     // the neighbor search grid: the tank is cut into cells, and particles are sorted by cell
     int m_cells_x { 1 }; // number of grid cells along x
@@ -163,6 +181,8 @@ private:
     std::unique_ptr<Buffer> m_velocities {};     // float4 velocities (w unused)
     std::unique_ptr<Buffer> m_positions_sorted {};  // scratch copy of positions, filled in cell order each step then swapped with m_positions
     std::unique_ptr<Buffer> m_velocities_sorted {}; // scratch copy of velocities, filled in cell order each step then swapped with m_velocities
+    std::unique_ptr<Buffer> m_foams {};          // float foam amount of each particle (0 to 1)
+    std::unique_ptr<Buffer> m_foams_sorted {};   // scratch copy of foam, like the sorted positions
     std::unique_ptr<Buffer> m_densities {};      // float density of each particle
     std::unique_ptr<Buffer> m_pressures {};      // float pressure of each particle
     std::unique_ptr<Buffer> m_accelerations {};  // float4 acceleration of each particle from pressure and viscosity
