@@ -1,11 +1,8 @@
 # 3D Fluid Simulation
 
-<table>
-  <tr>
-    <td><video src="media/demo-1.mp4" controls muted width="100%"></video></td>
-    <td><video src="media/demo-2.mp4" controls muted width="100%"></video></td>
-  </tr>
-</table>
+![beach scene with the ship](media/beach.gif)
+
+![plain tank of water](media/tank.gif)
 
 A real-time 3D water simulation written in C++ and Direct3D 11. Hundreds of thousands of particles are simulated on the GPU (SPH, using HLSL compute shaders) and drawn as a smooth, see-through water surface. The beach scene has a pirate ship you can drive that floats on the water and leaves a foam wake.
 
